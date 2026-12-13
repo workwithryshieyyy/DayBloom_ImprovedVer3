@@ -1,0 +1,95 @@
+
+name: Build DayBloom APK
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daybloom-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Verify Flutter project root
+        run: test -f pubspec.yaml
+
+      - name: Generate Android platform files when missing
+        run: |
+          if [ ! -d android ]; then
+            flutter create \
+              --platforms=android \
+              --org com.daybloom \
+              --project-name daybloom \
+              ../daybloom_android_scaffold
+            cp -R ../daybloom_android_scaffold/android ./android
+          fi
+          sed -i 's/android:label="[^"]*"/android:label="DayBloom"/' \
+            android/app/src/main/AndroidManifest.xml
+
+      - name: Work around Android Lint CommentDetector crash
+        shell: bash
+        run: |
+          if [ -f android/app/build.gradle.kts ]; then
+            cat >> android/app/build.gradle.kts <<'EOF'
+
+          android {
+              lint {
+                  disable += "CommentDetector"
+              }
+          }
+          EOF
+          elif [ -f android/app/build.gradle ]; then
+            cat >> android/app/build.gradle <<'EOF'
+
+          android {
+              lint {
+                  disable 'CommentDetector'
+              }
+          }
+          EOF
+          fi
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart source
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+
+      - name: Run project logic tests
+        run: flutter test test/logic_test.dart
+
+      - name: Build release APK
+        run: flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DayBloom-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
